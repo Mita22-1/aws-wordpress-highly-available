@@ -1,0 +1,1 @@
+# aws-wordpress-highly-available
