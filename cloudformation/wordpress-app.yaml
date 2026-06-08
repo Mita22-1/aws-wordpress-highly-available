@@ -1,0 +1,346 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: >
+  WordPress Application Stack — Security Groups, RDS MySQL 8.0 (Multi-AZ + Read Replica),
+  S3 Bucket, Application Load Balancer, IAM Role, EC2 Launch Template, Auto Scaling Group,
+  and Target Tracking Scaling Policy. Imports networking outputs from wordpress-network.yaml.
+
+Parameters:
+  NetworkStackName:
+    Type: String
+    Description: Name of the deployed network stack to import VPC/subnet outputs from
+    Default: wordpress-network
+
+  DBPassword:
+    Type: String
+    NoEcho: true
+    Description: RDS master password — never logged or displayed
+    MinLength: 8
+
+  DBUsername:
+    Type: String
+    Default: wpadmin
+    Description: RDS master username
+
+  DBName:
+    Type: String
+    Default: wordpressdb
+    Description: WordPress database name
+
+  InstanceType:
+    Type: String
+    Default: t2.micro
+    AllowedValues:
+      - t2.micro
+      - t2.small
+      - t2.medium
+    Description: EC2 instance type for WordPress web servers
+
+  WordPressAMI:
+    Type: String
+    Description: AMI ID for the WordPress Launch Template (captured from configured AMI-Server)
+    Default: ami-018aa55fc9b3162c4
+
+  ASGDesiredCapacity:
+    Type: Number
+    Default: 2
+    Description: Desired number of EC2 instances in the Auto Scaling Group
+
+  ASGMinSize:
+    Type: Number
+    Default: 1
+    Description: Minimum number of EC2 instances in the Auto Scaling Group
+
+  ASGMaxSize:
+    Type: Number
+    Default: 4
+    Description: Maximum number of EC2 instances in the Auto Scaling Group
+
+Resources:
+
+  # ── Security Groups ────────────────────────────────────────────────────────
+  # Tier 1: ALB accepts HTTP and HTTPS from the internet
+  SGAlb:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: Security group for Application Load Balancer
+      VpcId: !ImportValue
+        Fn::Sub: '${NetworkStackName}-VpcId'
+      SecurityGroupIngress:
+        - IpProtocol: tcp
+          FromPort: 80
+          ToPort: 80
+          CidrIp: 0.0.0.0/0
+        - IpProtocol: tcp
+          FromPort: 443
+          ToPort: 443
+          CidrIp: 0.0.0.0/0
+      Tags:
+        - Key: Name
+          Value: SG-ALB
+
+  # Tier 2: Web servers accept traffic from ALB only
+  SGWebServer:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: Security group for WordPress EC2 web servers
+      VpcId: !ImportValue
+        Fn::Sub: '${NetworkStackName}-VpcId'
+      SecurityGroupIngress:
+        - IpProtocol: tcp
+          FromPort: 80
+          ToPort: 80
+          SourceSecurityGroupId: !Ref SGAlb
+        - IpProtocol: tcp
+          FromPort: 443
+          ToPort: 443
+          SourceSecurityGroupId: !Ref SGAlb
+      Tags:
+        - Key: Name
+          Value: SG-WebServer
+
+  # Tier 3: RDS accepts MySQL only from web servers
+  SGRds:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: Security group for RDS MySQL — web servers only
+      VpcId: !ImportValue
+        Fn::Sub: '${NetworkStackName}-VpcId'
+      SecurityGroupIngress:
+        - IpProtocol: tcp
+          FromPort: 3306
+          ToPort: 3306
+          SourceSecurityGroupId: !Ref SGWebServer
+      Tags:
+        - Key: Name
+          Value: SG-RDS
+
+  # ── S3 Bucket ──────────────────────────────────────────────────────────────
+  WordPressMediaBucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      BucketName: !Sub 'wordpress-media-${AWS::AccountId}-${AWS::Region}'
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      Tags:
+        - Key: Name
+          Value: wordpress-media-bucket
+
+  # ── IAM Role for EC2 ──────────────────────────────────────────────────────
+  EC2WordPressRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: EC2-WordPress-Role
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: ec2.amazonaws.com
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/AmazonS3FullAccess
+        - arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore
+      Tags:
+        - Key: Name
+          Value: EC2-WordPress-Role
+
+  EC2InstanceProfile:
+    Type: AWS::IAM::InstanceProfile
+    Properties:
+      InstanceProfileName: EC2-WordPress-InstanceProfile
+      Roles:
+        - !Ref EC2WordPressRole
+
+  # ── RDS — DB Subnet Group ──────────────────────────────────────────────────
+  DBSubnetGroup:
+    Type: AWS::RDS::DBSubnetGroup
+    Properties:
+      DBSubnetGroupDescription: Private subnets for WordPress RDS
+      SubnetIds:
+        - !ImportValue
+          Fn::Sub: '${NetworkStackName}-PrivateSubnet1Id'
+        - !ImportValue
+          Fn::Sub: '${NetworkStackName}-PrivateSubnet2Id'
+      Tags:
+        - Key: Name
+          Value: wordpress-db-subnet-group
+
+  # ── RDS — Primary Instance (Multi-AZ) ─────────────────────────────────────
+  WordPressDB:
+    Type: AWS::RDS::DBInstance
+    DeletionPolicy: Snapshot
+    Properties:
+      DBInstanceIdentifier: wordpress-db
+      DBInstanceClass: db.t3.micro
+      Engine: mysql
+      EngineVersion: '8.0'
+      MasterUsername: !Ref DBUsername
+      MasterUserPassword: !Ref DBPassword
+      DBName: !Ref DBName
+      MultiAZ: true
+      PubliclyAccessible: false
+      BackupRetentionPeriod: 7
+      StorageType: gp2
+      AllocatedStorage: '20'
+      DBSubnetGroupName: !Ref DBSubnetGroup
+      VPCSecurityGroups:
+        - !Ref SGRds
+      Tags:
+        - Key: Name
+          Value: wordpress-db
+
+  # ── RDS — Read Replica (us-east-1b) ───────────────────────────────────────
+  WordPressDBReplica:
+    Type: AWS::RDS::DBInstance
+    Properties:
+      DBInstanceIdentifier: wordpress-db-replica
+      DBInstanceClass: db.t3.micro
+      SourceDBInstanceIdentifier: !Ref WordPressDB
+      PubliclyAccessible: false
+      Tags:
+        - Key: Name
+          Value: wordpress-db-replica
+
+  # ── Application Load Balancer ──────────────────────────────────────────────
+  WordPressTargetGroup:
+    Type: AWS::ElasticLoadBalancingV2::TargetGroup
+    Properties:
+      Name: wordpress-targets
+      Protocol: HTTP
+      Port: 80
+      VpcId: !ImportValue
+        Fn::Sub: '${NetworkStackName}-VpcId'
+      HealthCheckProtocol: HTTP
+      HealthCheckPath: /
+      HealthCheckIntervalSeconds: 30
+      HealthyThresholdCount: 2
+      UnhealthyThresholdCount: 5
+      TargetType: instance
+      Tags:
+        - Key: Name
+          Value: wordpress-targets
+
+  WordPressALB:
+    Type: AWS::ElasticLoadBalancingV2::LoadBalancer
+    Properties:
+      Name: WordPress-ALB
+      Scheme: internet-facing
+      Type: application
+      Subnets:
+        - !ImportValue
+          Fn::Sub: '${NetworkStackName}-PublicSubnet1Id'
+        - !ImportValue
+          Fn::Sub: '${NetworkStackName}-PublicSubnet2Id'
+      SecurityGroups:
+        - !Ref SGAlb
+      Tags:
+        - Key: Name
+          Value: WordPress-ALB
+
+  ALBListener:
+    Type: AWS::ElasticLoadBalancingV2::Listener
+    Properties:
+      LoadBalancerArn: !Ref WordPressALB
+      Protocol: HTTP
+      Port: 80
+      DefaultActions:
+        - Type: forward
+          TargetGroupArn: !Ref WordPressTargetGroup
+
+  # ── EC2 Launch Template ────────────────────────────────────────────────────
+  WordPressLaunchTemplate:
+    Type: AWS::EC2::LaunchTemplate
+    Properties:
+      LaunchTemplateName: WordPress-LT
+      LaunchTemplateData:
+        ImageId: !Ref WordPressAMI
+        InstanceType: !Ref InstanceType
+        IamInstanceProfile:
+          Arn: !GetAtt EC2InstanceProfile.Arn
+        SecurityGroupIds:
+          - !Ref SGWebServer
+        UserData:
+          Fn::Base64: !Sub |
+            #!/bin/bash
+            yum update -y
+            yum install -y httpd php php-mysqlnd
+            systemctl start httpd
+            systemctl enable httpd
+            cd /var/www/html
+            wget https://wordpress.org/latest.tar.gz
+            tar -xzf latest.tar.gz
+            cp -r wordpress/* /var/www/html/
+            rm -rf wordpress latest.tar.gz
+            cp wp-config-sample.php wp-config.php
+            sed -i 's/database_name_here/${DBName}/' wp-config.php
+            sed -i 's/username_here/${DBUsername}/' wp-config.php
+            sed -i 's/password_here/${DBPassword}/' wp-config.php
+            sed -i "s/localhost/${WordPressDB.Endpoint.Address}/" wp-config.php
+            chown -R apache:apache /var/www/html/
+            chmod -R 755 /var/www/html/
+        TagSpecifications:
+          - ResourceType: instance
+            Tags:
+              - Key: Name
+                Value: WordPress-ASG-Instance
+
+  # ── Auto Scaling Group ─────────────────────────────────────────────────────
+  WordPressASG:
+    Type: AWS::AutoScaling::AutoScalingGroup
+    DependsOn: ALBListener
+    Properties:
+      AutoScalingGroupName: WordPress-ASG
+      LaunchTemplate:
+        LaunchTemplateId: !Ref WordPressLaunchTemplate
+        Version: !GetAtt WordPressLaunchTemplate.LatestVersionNumber
+      MinSize: !Ref ASGMinSize
+      MaxSize: !Ref ASGMaxSize
+      DesiredCapacity: !Ref ASGDesiredCapacity
+      VPCZoneIdentifier:
+        - !ImportValue
+          Fn::Sub: '${NetworkStackName}-PrivateSubnet1Id'
+        - !ImportValue
+          Fn::Sub: '${NetworkStackName}-PrivateSubnet2Id'
+      TargetGroupARNs:
+        - !Ref WordPressTargetGroup
+      HealthCheckType: ELB
+      HealthCheckGracePeriod: 300
+      Tags:
+        - Key: Name
+          Value: WordPress-ASG-Instance
+          PropagateAtLaunch: true
+
+  # ── Target Tracking Scaling Policy ────────────────────────────────────────
+  CPUScalingPolicy:
+    Type: AWS::AutoScaling::ScalingPolicy
+    Properties:
+      AutoScalingGroupName: !Ref WordPressASG
+      PolicyType: TargetTrackingScaling
+      TargetTrackingConfiguration:
+        PredefinedMetricSpecification:
+          PredefinedMetricType: ASGAverageCPUUtilization
+        TargetValue: 50.0
+        EstimatedInstanceWarmup: 300
+
+# ── Outputs ────────────────────────────────────────────────────────────────
+Outputs:
+  ALBDNSName:
+    Description: ALB DNS name — use this to access WordPress
+    Value: !GetAtt WordPressALB.DNSName
+    Export:
+      Name: !Sub '${AWS::StackName}-ALBDns'
+
+  RDSEndpoint:
+    Description: RDS primary instance endpoint
+    Value: !GetAtt WordPressDB.Endpoint.Address
+    Export:
+      Name: !Sub '${AWS::StackName}-RDSEndpoint'
+
+  S3BucketName:
+    Description: WordPress media S3 bucket name
+    Value: !Ref WordPressMediaBucket
+    Export:
+      Name: !Sub '${AWS::StackName}-S3Bucket'
