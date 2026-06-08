@@ -1,14 +1,10 @@
-# ☁️ Highly Available WordPress Deployment on AWS
-
-**SIT706 Cloud Computing — Deakin University**
-**Student:** Mitali Kaur | s224582251
-**Grade:** Pass (6.1P) ✅
+# Highly Available WordPress Deployment on AWS
+**SIT706 Cloud Computing — Deakin University | Student: Mitali Kaur | s224582251 | Grade: HD (High Distinction) ✅**
 
 ---
 
 ## 📌 Project Overview
-
-This project deploys a **production-grade, highly available WordPress application** on AWS using industry best practices. The architecture spans two phases:
+This project deploys a production-grade, highly available WordPress application on AWS using industry best practices. The architecture spans two phases:
 
 - **Phase 1** — Manual deployment via AWS Console: custom VPC, Multi-AZ RDS MySQL, Application Load Balancer, Auto Scaling Group, and S3 storage.
 - **Phase 2** — Infrastructure-as-Code (IaC) using AWS CloudFormation with two parameterised YAML stacks deployed via a CodePipeline CI/CD pipeline.
@@ -20,7 +16,6 @@ The application is verified and accessible via ALB DNS, confirming full end-to-e
 ## 🏗️ Architecture
 
 ### Phase 1 — Multi-AZ AWS Architecture
-
 ```
 AWS Cloud — us-east-1 (VPC: 192.168.0.0/16)
 ┌─────────────────────────────────────────────────────┐
@@ -28,19 +23,18 @@ AWS Cloud — us-east-1 (VPC: 192.168.0.0/16)
 │  NAT Gateway | ALB Node                             │
 │                                                     │
 │  Public Subnet 2 (us-east-1b) 192.168.1.0/24       │
-│  AMI Server | ALB Node                             │
+│  AMI Server | ALB Node                              │
 │                                                     │
 │  Private Subnet 1 (us-east-1a) 192.168.2.0/24      │
-│  Web Server (ASG) | RDS Primary                    │
+│  Web Server (ASG) | RDS Primary                     │
 │                                                     │
 │  Private Subnet 2 (us-east-1b) 192.168.3.0/24      │
-│  Web Server (ASG) | RDS Replica                    │
+│  Web Server (ASG) | RDS Replica                     │
 └─────────────────────────────────────────────────────┘
          Internet → ALB → EC2 (ASG) → RDS
 ```
 
 ### Phase 2 — CloudFormation IaC Data Flow
-
 ```
 Users → Route 53 (Latency Routing) → CloudFront (450+ Edge Locations)
                         ↓
@@ -61,7 +55,7 @@ Users → Route 53 (Latency Routing) → CloudFront (450+ Edge Locations)
 ## 🛠️ Technologies Used
 
 | Category | Technology |
-|---|---|
+|----------|-----------|
 | Cloud Provider | Amazon Web Services (AWS) |
 | Networking | VPC, Subnets, IGW, NAT Gateway, Route Tables |
 | Compute | EC2 (t2.micro, Amazon Linux 2), Auto Scaling Group |
@@ -78,9 +72,11 @@ Users → Route 53 (Latency Routing) → CloudFront (450+ Edge Locations)
 ## 📁 Repository Structure
 
 ```
-├── wordpress-network.yaml   # CloudFormation Stack 1 — VPC, Subnets, IGW, NAT, Route Tables
-├── wordpress-app.yaml       # CloudFormation Stack 2 — RDS, ALB, EC2, ASG, Security Groups
-└── README.md
+aws-wordpress-highly-available/
+├── README.md
+└── cloudformation/
+    ├── wordpress-network.yaml   # Stack 1 — VPC, Subnets, IGW, NAT, Route Tables
+    └── wordpress-app.yaml       # Stack 2 — RDS, ALB, EC2, ASG, Security Groups
 ```
 
 ---
@@ -95,7 +91,7 @@ Users → Route 53 (Latency Routing) → CloudFront (450+ Edge Locations)
 ```bash
 aws cloudformation create-stack \
   --stack-name wordpress-network \
-  --template-body file://wordpress-network.yaml \
+  --template-body file://cloudformation/wordpress-network.yaml \
   --region us-east-1
 ```
 
@@ -103,7 +99,7 @@ aws cloudformation create-stack \
 ```bash
 aws cloudformation create-stack \
   --stack-name wordpress-app \
-  --template-body file://wordpress-app.yaml \
+  --template-body file://cloudformation/wordpress-app.yaml \
   --parameters ParameterKey=NetworkStackName,ParameterValue=wordpress-network \
                ParameterKey=DBPassword,ParameterValue=<your-secure-password> \
   --capabilities CAPABILITY_IAM \
@@ -118,7 +114,7 @@ Once deployed, retrieve the ALB DNS from CloudFormation Outputs and open it in y
 ## ✅ Phase 1 — Implementation Summary
 
 | Component | Configuration |
-|---|---|
+|-----------|--------------|
 | VPC & Network | WordPress-VPC (192.168.0.0/16), 4 subnets across us-east-1a/1b, IGW, NAT Gateway |
 | Security Groups | SG-ALB (HTTP/HTTPS), SG-WebServer (from ALB only), SG-RDS (MySQL 3306 from WebServer only) |
 | RDS MySQL 8.0 | Multi-AZ enabled, no public access, Read Replica in us-east-1b |
@@ -132,7 +128,7 @@ Once deployed, retrieve the ALB DNS from CloudFormation Outputs and open it in y
 ## 📋 Phase 2 — Business Requirements & CloudFormation Solutions
 
 | # | Requirement | AWS Solution |
-|---|---|---|
+|---|-------------|-------------|
 | R1 | Exponential Scalability | Auto Scaling Group with Target Tracking |
 | R2 | Low Latency + Session Persistence | ElastiCache Redis (Multi-AZ) |
 | R3 | Serverless / Event-Driven | Lambda + DynamoDB Streams + SNS + SQS |
@@ -159,19 +155,16 @@ Once deployed, retrieve the ALB DNS from CloudFormation Outputs and open it in y
 ---
 
 ## 🎥 Presentation
-
-Watch the full project walkthrough including live ALB DNS demo:
-**[YouTube Presentation →](https://youtu.be/93nBj2qp4Rw)**
+Watch the full project walkthrough including live ALB DNS demo: [YouTube Presentation →](https://youtu.be/93nBj2qp4Rw)
 
 ---
 
 ## 📚 References
-
-- [NIST Definition of Cloud Computing — SP 800-145](https://nvlpubs.nist.gov/nistpubs/Legacy/SP/nistspecialpublication800-145.pdf)
-- [AWS Well-Architected Framework](https://docs.aws.amazon.com/wellarchitected/latest/framework/welcome.html)
-- [Amazon RDS Multi-AZ Deployments](https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/Concepts.MultiAZ.html)
-- [AWS CloudFormation User Guide](https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/)
-- [Target Tracking Scaling Policies](https://docs.aws.amazon.com/autoscaling/ec2/userguide/as-scaling-target-tracking.html)
+1. NIST Definition of Cloud Computing — SP 800-145
+2. AWS Well-Architected Framework
+3. Amazon RDS Multi-AZ Deployments
+4. AWS CloudFormation User Guide
+5. Target Tracking Scaling Policies
 
 ---
 
